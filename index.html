@@ -1696,6 +1696,7 @@ function openDay(id) {
         </div>
         <div class="text-right shrink-0">
           <div class="text-sm font-bold text-green-600">${Rs(t.income)}</div>
+          ${t.incCfMode && t.incCfQty ? `<div class="text-xs text-gray-400">${N(t.incCfQty)} CF @ ${Rs(t.incCfRate)}</div>` : ''}
           <div class="text-xs text-red-500">Exp: ${Rs(te)}</div>
         </div>
       </div>
