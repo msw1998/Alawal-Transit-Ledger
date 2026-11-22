@@ -61,11 +61,14 @@ The app calculates daily profit/loss, tracks driver cash balance, and generates 
 ├── CLAUDE.md           # This file
 ├── .env.example        # Template for new project setup
 └── netlify/functions/
-    ├── config.js       # Returns SUPABASE_URL + SUPABASE_ANON_KEY to frontend
-    ├── entries.js      # CRUD for daily ledger entries (scoped to org)
-    ├── drivers.js      # CRUD for driver list (scoped to org)
-    ├── org-auth.js     # Auth, org management, team/member management
-    └── superadmin-api.js # Superadmin-only operations
+    ├── config.js            # Returns SUPABASE_URL + SUPABASE_ANON_KEY to frontend
+    ├── entries.js           # CRUD for daily ledger entries (scoped to org; filters by vehicle for investor role)
+    ├── drivers.js           # CRUD for driver list (scoped to org)
+    ├── vehicles.js          # CRUD + active/inactive toggle for the vehicle fleet (scoped to org)
+    ├── materials.js         # CRUD for material list used as trip autocomplete (scoped to org)
+    ├── shared-expenses.js   # Company-wide overhead expenses, auto-split across active vehicles
+    ├── org-auth.js          # Auth, org management, team/member management
+    └── superadmin-api.js    # Superadmin-only operations
 ```
 
 ---
@@ -132,13 +135,23 @@ logo_url    text default ''
 ```
 > If columns missing: `ALTER TABLE organizations ADD COLUMN IF NOT EXISTS address TEXT DEFAULT ''; ALTER TABLE organizations ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT ''; ALTER TABLE organizations ADD COLUMN IF NOT EXISTS logo_url TEXT DEFAULT '';`
 
-**`org_members`** — `id, org_id, user_id, role ('admin'|'editor'), invited_by, created_at`
+**`org_members`** — `id, org_id, user_id, role ('admin'|'editor'|'investor'), invited_by, allowed_vehicles (uuid[], investor-only — vehicle IDs they're scoped to), created_at`
 
-**`entries`** — `id, org_id, data (jsonb), created_at, updated_at`
+**`entries`** — `id, org_id, date, driver, data (jsonb), created_at, updated_at`
 
 **`drivers`** — `id, org_id, name, created_at`
 
+**`vehicles`** — `id, org_id, plate, name, active (bool, default true), created_at`
+> Inactive vehicles are excluded from the new-entry vehicle picker and from shared-expense revenue splits, but keep all their historical entries/ledgers.
+
+**`materials`** — `id, org_id, name, created_at` — autocomplete list for trip material field
+
+**`shared_expenses`** — `id, org_id, date, description, vendor, amount, revenue_month (text, e.g. '2026-10'), allocations (jsonb — `[{vehicleId, plate, name, revenue, pct, amount}]`), created_by, created_at`
+> Company-wide overhead (rent, salaries, etc.) not tied to a trip or vehicle. Split across every vehicle **active at creation time**, proportional to that vehicle's trip income in the calendar month before the expense's date. The split is computed server-side and snapshotted into `allocations` — it never recalculates even if those old entries are later edited. See `netlify/functions/shared-expenses.js`.
+
 **`superadmins`** — `user_id (pk)`
+
+> Schema source of truth: `supabase-setup.sql` (run its statements, including later `ALTER TABLE`/`CREATE TABLE IF NOT EXISTS` sections, in the Supabase SQL Editor).
 
 ### Supabase Storage
 - Bucket: `org-logos` (Public)
@@ -157,7 +170,10 @@ In Supabase Dashboard → Authentication → URL Configuration → Redirect URLs
 - Multi-tenant: active org tracked in `localStorage` as `activeOrg_${userId}`
 - JWT sent as `Authorization: Bearer <token>` on every API call
 - Active org sent as `X-Org-Id: <orgId>` header
-- Roles: `admin` (full access) | `editor` (entry form only, admin-only tabs hidden via `.admin-only-tab` CSS class)
+- Roles:
+  - `admin` — full access
+  - `editor` — can create/edit entries and Company Expenses, but no P&L visibility (admin-only tabs hidden via `.admin-only-tab`; KPI/chart/daily-breakdown sections hidden in Monthly Dashboard)
+  - `investor` — read-only, scoped to `org_members.allowed_vehicles`; no entry form or Company Expenses tab (`[data-view="entry"|"shared"]` hidden in `applyRoleUI()`). `entries.js` and `shared-expenses.js` filter their GET responses server-side to this investor's assigned vehicles only.
 
 ---
 
@@ -166,7 +182,7 @@ In Supabase Dashboard → Authentication → URL Configuration → Redirect URLs
 Key globals:
 ```javascript
 let _sb, _jwtToken, currentUser, currentRole, currentOrg, activeOrgId, allOrgs
-let appData = { entries: [], drivers: [] }
+let appData = { entries: [], drivers: [], vehicles: [], materials: [], sharedExpenses: [] }
 let FS = null  // current form state
 ```
 
@@ -175,15 +191,17 @@ let FS = null  // current form state
 | Function | Purpose |
 |---|---|
 | `initAuth()` | Load config, check session, fetch profile, redirect if needed |
-| `applyRoleUI(isSuperAdmin)` | Set org name, avatar, nav logo (`#nav-logo`), hide admin-only tabs |
+| `applyRoleUI(isSuperAdmin)` | Set org name, avatar, nav logo (`#nav-logo`), hide admin-only tabs, hide entry/Company-Expenses views for investor |
 | `apiFetch(path, opts)` | Fetch wrapper — auto-adds JWT + X-Org-Id headers |
-| `renderForm()` | Render daily entry form from `FS` state |
+| `renderForm()` | Render daily entry form from `FS` state (vehicle dropdown filtered to `active !== false`) |
 | `readDOM()` | Read form DOM back into `FS` — call before any `FS` mutation |
 | `calc(entry)` | Pure function: compute all totals from entry object |
 | `renderDaily()` | Daily view — list of past entries |
-| `renderMonthly()` | Monthly dashboard with Chart.js charts |
+| `renderMonthly()` / `buildMonthly(month)` | Monthly dashboard with Chart.js charts; folds this month's `shared_expenses` allocations (for the vehicle filter in scope) into `tot.exp`/`tot.prof`, and renders a "Company Overhead" breakdown card |
+| `renderShared()` | Company Expenses tab — add-expense form + history with per-vehicle split breakdown |
+| `addSharedExpense()` / `deleteSharedExpense(id)` | Create (server computes the revenue-based split) / delete (admin-only) a shared expense |
 | `updateSummary()` | Re-runs calc(), updates live summary |
-| `showView(name)` | Switch between 'entry', 'daily', 'monthly' |
+| `showView(name)` | Switch between 'entry', 'daily', 'monthly', 'shared' |
 | `toggleIncCF(ti)` | Toggle CF mode on trip income field |
 | `incCfSync(ti)` | Live-update income from CF qty × rate |
 | `toggleCF(ti,ei)` | Toggle CF mode on expense field |
@@ -262,16 +280,33 @@ Returns `{ supabaseUrl, supabaseAnonKey }`. No auth required.
 - `POST` — create driver (`{ name }`)
 - `DELETE` — delete driver (`?id=<uuid>`)
 
+### `vehicles.js` — `/.netlify/functions/vehicles`
+- `GET` — list vehicles `{ id, plate, name, active }` for the org
+- `POST` — create vehicle (`{ plate, name }`)
+- `PATCH` — admin-only; toggle active flag (`?id=<uuid>`, body `{ active }`)
+- `DELETE` — hard-delete (`?id=<uuid>`); existing entries referencing the plate are unaffected
+
+### `materials.js` — `/.netlify/functions/materials`
+- `GET` — list `{ id, name }` for the org
+- `POST` — create material (`{ name }`)
+- `DELETE` — delete (`?id=<uuid>`)
+
+### `shared-expenses.js` — `/.netlify/functions/shared-expenses`
+- `GET` — list shared expenses for the org, newest first. Investor role gets each expense's `allocations` filtered down to their own `allowed_vehicles` only (records with none are dropped entirely).
+- `POST` — create `{ date, description, vendor?, amount }` (blocked for investor). Server fetches vehicles with `active = true`, sums each one's trip income from entries in the calendar month before `date`, and splits `amount` proportional to that revenue (equal split if no vehicle had revenue). Returns the inserted row including the computed `allocations`.
+- `DELETE` — admin-only (`?id=<uuid>`)
+
 ### `org-auth.js` — `/.netlify/functions/org-auth?action=<action>`
 
 | Action | Method | Auth | Description |
 |---|---|---|---|
-| `profile` | GET | any member | Returns `{ org, role, isSuperAdmin, allOrgs }` |
+| `profile` | GET | any member | Returns `{ org, role, isSuperAdmin, allOrgs, allowedVehicles }` |
 | `create-org` | POST | authenticated | Creates org + admin membership (signup flow) |
-| `members` | GET | admin | Lists all members with emails |
-| `invite` | POST | admin | Sends invite email, adds membership |
+| `members` | GET | admin | Lists all members with emails + `allowed_vehicles` |
+| `invite` | POST | admin | Sends invite email, adds membership (`{ email, role, allowedVehicles? }`) |
 | `remove-member` | DELETE | admin | Removes member (cannot remove self) |
-| `create-account` | POST | admin | Creates account directly `{ email/username, password, role }`. Auto-appends `@routebook.internal` to plain usernames. |
+| `create-account` | POST | admin | Creates account directly `{ email/username, password, role, allowedVehicles? }`. Auto-appends `@routebook.internal` to plain usernames. |
+| `update-member-vehicles` | POST | admin | Updates an investor's `allowed_vehicles` (`{ memberId, allowedVehicles }`) |
 | `update-org` | POST | admin | Updates `{ name, address, phone, logoUrl }` |
 
 ---
@@ -303,8 +338,22 @@ Returns `{ supabaseUrl, supabaseAnonKey }`. No auth required.
 - Admin-only (redirects to `/login` if no session, shows error if editor)
 - Business info: name, address, phone, logo upload
 - Logo upload: file → Supabase Storage `org-logos` → public URL → `organizations.logo_url`
-- Team management: Invite via Email tab + Create Account tab
+- Team management: Invite via Email tab + Create Account tab; selecting role `investor` reveals a vehicle checkbox picker (`toggleInviteVehiclePicker` / `toggleCreateVehiclePicker`) that sets `allowed_vehicles`; existing investors can have theirs edited via the "Edit Vehicles" modal (`openInvestorModal` → `saveInvestorVehicles()`)
+- Vehicles tab: add/remove + `toggleVehicleActive(id, makeActive)` (Deactivate/Reactivate button, calls `vehicles.js` PATCH)
+- Materials tab: simple add/remove list used as trip autocomplete
 - `saveBizSettings()` calls `org-auth?action=update-org`
+
+---
+
+## Company Expenses (index.html — "Company Expenses" tab / `view-shared`)
+
+- Visible to admin + editor (hidden for investor, same pattern as the entry tab)
+- For overhead that isn't tied to a trip or a single vehicle — rent, salaries, insurance, etc.
+- Add form: date, description, vendor (optional), amount → `addSharedExpense()` → `POST /shared-expenses`
+- The backend computes the per-vehicle split (active vehicles only, proportional to that vehicle's trip income in the prior calendar month) and returns it as `allocations`; the split is a permanent snapshot, not recalculated later
+- History list (`renderShared()`/`sharedExpenseCard()`) shows every past shared expense with an expandable per-vehicle breakdown (plate, revenue used, share %, allocated amount) for transparency; admin can delete (`deleteSharedExpense()`)
+- Monthly Dashboard (`buildMonthly()`) adds the selected month/vehicle-filter's allocated share into the KPI expense/profit totals and shows its own "🏢 Company Overhead" breakdown card
+- Excel export (`exportData()`) includes a "Company Expenses" sheet, one row per vehicle per expense
 
 ---
 

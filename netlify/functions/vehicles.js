@@ -9,7 +9,7 @@ const HEADERS = {
   'Content-Type': 'application/json',
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Org-Id',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
 };
 
 async function getAuthContext(event) {
@@ -36,7 +36,7 @@ exports.handler = async (event) => {
     if (event.httpMethod === 'GET') {
       const { data, error } = await supabase
         .from('vehicles')
-        .select('id, plate, name')
+        .select('id, plate, name, active')
         .eq('org_id', ctx.orgId)
         .order('created_at');
       if (error) throw error;
@@ -49,9 +49,25 @@ exports.handler = async (event) => {
       const { data, error } = await supabase
         .from('vehicles')
         .insert({ plate: plate.trim().toUpperCase(), name: (name || '').trim(), org_id: ctx.orgId })
-        .select('id, plate, name')
+        .select('id, plate, name, active')
         .single();
       if (error && error.code === '23505') return { statusCode: 409, headers: HEADERS, body: JSON.stringify({ error: 'Vehicle with this plate already exists' }) };
+      if (error) throw error;
+      return { statusCode: 200, headers: HEADERS, body: JSON.stringify(data) };
+    }
+
+    if (event.httpMethod === 'PATCH') {
+      if (ctx.role !== 'admin') return { statusCode: 403, headers: HEADERS, body: JSON.stringify({ error: 'Admins only' }) };
+      const id = event.queryStringParameters?.id;
+      if (!id) return { statusCode: 400, headers: HEADERS, body: JSON.stringify({ error: 'id required' }) };
+      const { active } = JSON.parse(event.body || '{}');
+      const { data, error } = await supabase
+        .from('vehicles')
+        .update({ active: !!active })
+        .eq('id', id)
+        .eq('org_id', ctx.orgId)
+        .select('id, plate, name, active')
+        .single();
       if (error) throw error;
       return { statusCode: 200, headers: HEADERS, body: JSON.stringify(data) };
     }

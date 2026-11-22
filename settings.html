@@ -247,7 +247,7 @@
       <div id="tab-vehicles" class="tab-panel admin-only-tab hidden bg-white rounded-2xl shadow-sm border p-6">
         <div class="mb-6">
           <h2 class="text-lg font-bold text-gray-800">Vehicles</h2>
-          <p class="text-sm text-gray-400 mt-0.5">Register your fleet. Plate numbers appear as a required field in daily entries.</p>
+          <p class="text-sm text-gray-400 mt-0.5">Register your fleet. Plate numbers appear as a required field in daily entries. Deactivate a vehicle to hide it from new entries and exclude it from company expense splits, without losing its history.</p>
         </div>
 
         <div id="vehicle-list" class="mb-5 space-y-2 text-sm text-gray-500">Loading…</div>
@@ -592,7 +592,7 @@ function renderVehiclePicker(containerId, selectedIds) {
   el.innerHTML = _settingsVehicles.map(v => `
     <label class="flex items-center gap-2 cursor-pointer">
       <input type="checkbox" value="${v.id}" ${selectedIds.includes(v.id) ? 'checked' : ''} class="w-4 h-4 accent-indigo-600">
-      <span class="font-medium">${esc(v.plate)}</span>${v.name ? `<span class="text-gray-400 text-xs ml-1">${esc(v.name)}</span>` : ''}
+      <span class="font-medium">${esc(v.plate)}</span>${v.name ? `<span class="text-gray-400 text-xs ml-1">${esc(v.name)}</span>` : ''}${v.active===false ? '<span class="text-gray-400 text-xs ml-1">(Inactive)</span>' : ''}
     </label>`).join('');
 }
 
@@ -619,7 +619,7 @@ function openInvestorModal(memberId, currentIds) {
     list.innerHTML = _settingsVehicles.map(v => `
       <label class="flex items-center gap-2 cursor-pointer">
         <input type="checkbox" value="${v.id}" ${currentIds.includes(v.id) ? 'checked' : ''} class="w-4 h-4 accent-indigo-600 investor-veh-cb">
-        <span class="font-medium">${esc(v.plate)}</span>${v.name ? `<span class="text-gray-400 text-xs ml-1">${esc(v.name)}</span>` : ''}
+        <span class="font-medium">${esc(v.plate)}</span>${v.name ? `<span class="text-gray-400 text-xs ml-1">${esc(v.name)}</span>` : ''}${v.active===false ? '<span class="text-gray-400 text-xs ml-1">(Inactive)</span>' : ''}
       </label>`).join('');
   }
   document.getElementById('investor-modal').classList.remove('hidden');
@@ -728,12 +728,16 @@ async function loadVehicles() {
     const vehicles = await apiFetch('vehicles');
     if (!vehicles.length) { list.innerHTML = '<span class="text-gray-400 text-xs">No vehicles registered yet.</span>'; return; }
     list.innerHTML = vehicles.map(v => `
-      <div class="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2.5">
+      <div class="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2.5 ${v.active===false?'opacity-60':''}">
         <div>
           <span class="font-semibold text-gray-800 tracking-wide">${esc(v.plate)}</span>
           ${v.name ? `<span class="ml-2 text-sm text-gray-500">${esc(v.name)}</span>` : ''}
+          ${v.active===false ? '<span class="ml-2 text-xs px-2 py-0.5 rounded-full font-medium bg-gray-200 text-gray-500">Inactive</span>' : ''}
         </div>
-        <button onclick="removeVehicle('${v.id}','${esc(v.plate)}')" class="text-red-400 hover:text-red-600 text-xs ml-2">Remove</button>
+        <div class="flex items-center gap-3 ml-2 shrink-0">
+          <button onclick="toggleVehicleActive('${v.id}', ${v.active===false})" class="text-xs font-medium ${v.active===false ? 'text-green-600 hover:text-green-700' : 'text-amber-600 hover:text-amber-700'}">${v.active===false ? 'Reactivate' : 'Deactivate'}</button>
+          <button onclick="removeVehicle('${v.id}','${esc(v.plate)}')" class="text-red-400 hover:text-red-600 text-xs">Remove</button>
+        </div>
       </div>`).join('');
   } catch {
     list.innerHTML = '<span class="text-red-400 text-xs">Failed to load vehicles.</span>';
@@ -772,6 +776,13 @@ async function removeVehicle(id, plate) {
   if (!confirm(`Remove vehicle ${plate}? Existing entries using this vehicle won't be affected.`)) return;
   try {
     await apiFetch(`vehicles?id=${id}`, { method: 'DELETE' });
+    loadVehicles();
+  } catch (e) { alert('Failed: ' + e.message); }
+}
+
+async function toggleVehicleActive(id, makeActive) {
+  try {
+    await apiFetch(`vehicles?id=${id}`, { method: 'PATCH', body: { active: makeActive } });
     loadVehicles();
   } catch (e) { alert('Failed: ' + e.message); }
 }

@@ -86,3 +86,37 @@ ALTER TABLE superadmins    DISABLE ROW LEVEL SECURITY;
 -- UPDATE entries SET org_id = '<TARGET_ORG_ID>' WHERE org_id = '<SOURCE_ORG_ID>';
 -- UPDATE drivers SET org_id = '<TARGET_ORG_ID>' WHERE org_id = '<SOURCE_ORG_ID>';
 -- ============================================================
+
+-- ============================================================
+-- Vehicle active/inactive flag + Company (shared) Expenses
+-- Run in: Supabase Dashboard → SQL Editor
+-- ============================================================
+
+-- ── Vehicles: active flag (inactive vehicles are hidden from new
+--    entries and excluded from shared-expense revenue splits) ──
+ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+
+-- ── Shared / company-wide expenses (rent, salaries, etc.) ───
+-- Not tied to a trip or a single vehicle. Each one is split across
+-- every vehicle that was ACTIVE at creation time, proportional to
+-- that vehicle's trip income in the calendar month before the
+-- expense's date. The split is snapshotted into `allocations` at
+-- creation time so past records never change if later entries are edited.
+CREATE TABLE IF NOT EXISTS shared_expenses (
+  id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id         UUID        NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  date           DATE        NOT NULL,
+  description    TEXT        NOT NULL,
+  vendor         TEXT        DEFAULT '',
+  amount         NUMERIC     NOT NULL,
+  revenue_month  TEXT        NOT NULL,   -- e.g. '2026-10' — the month whose revenue was used to split this
+  allocations    JSONB       NOT NULL,   -- [{ vehicleId, plate, name, revenue, pct, amount }, ...]
+  created_by     UUID        REFERENCES auth.users(id),
+  created_at     TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_shared_expenses_org  ON shared_expenses(org_id);
+CREATE INDEX IF NOT EXISTS idx_shared_expenses_date ON shared_expenses(date);
+
+-- Access controlled in netlify/functions/shared-expenses.js (service_role bypasses RLS)
+ALTER TABLE shared_expenses DISABLE ROW LEVEL SECURITY;

@@ -95,6 +95,7 @@ body.lang-ur .ltr { direction: ltr; unicode-bidi: embed; }
     <button onclick="FS=blankFS();showView('entry')" data-view="entry" class="nav-btn px-4 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-700 transition-colors" data-i18n="nav.new_entry">+ New Entry</button>
     <button onclick="showView('daily')" data-view="daily" class="nav-btn px-4 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-700 transition-colors" data-i18n="nav.daily">Daily View</button>
     <button onclick="showView('monthly')" data-view="monthly" class="nav-btn px-4 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-700 transition-colors" data-i18n="nav.dashboard">Dashboard</button>
+    <button onclick="showView('shared')" data-view="shared" class="nav-btn px-4 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-700 transition-colors" data-i18n="nav.company_exp">🏢 Company Exp</button>
     <a href="/invoice" class="px-4 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-700 transition-colors">📄 Invoice</a>
     <div class="w-px h-5 bg-slate-600 mx-1"></div>
     <span class="sync-status text-xs font-medium text-slate-400 min-w-16 text-right"></span>
@@ -147,6 +148,7 @@ body.lang-ur .ltr { direction: ltr; unicode-bidi: embed; }
 <div id="view-entry"  class="view max-w-4xl mx-auto px-3 py-4 pb-24 md:px-5"></div>
 <div id="view-daily"  class="view max-w-4xl mx-auto px-3 py-4 pb-24 md:px-5 hidden"></div>
 <div id="view-monthly"class="view max-w-5xl mx-auto px-3 py-4 pb-24 md:px-5 hidden"></div>
+<div id="view-shared" class="view max-w-4xl mx-auto px-3 py-4 pb-24 md:px-5 hidden"></div>
 
 <!-- MOBILE BOTTOM TAB BAR -->
 <div class="md:hidden no-print fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-700 flex z-40 safe-area-bottom">
@@ -161,6 +163,10 @@ body.lang-ur .ltr { direction: ltr; unicode-bidi: embed; }
   <button onclick="showView('monthly')" data-tab="monthly" class="tab-btn flex-1 py-3 flex flex-col items-center gap-0.5 text-slate-400 active:bg-slate-800 transition-colors">
     <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
     <span class="text-xs font-medium" data-i18n="tab.dashboard">Dashboard</span>
+  </button>
+  <button onclick="showView('shared')" data-tab="shared" class="tab-btn flex-1 py-3 flex flex-col items-center gap-0.5 text-slate-400 active:bg-slate-800 transition-colors">
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="9" width="18" height="12"/><path d="M9 21V9m6 12V9M3 9l9-6 9 6"/></svg>
+    <span class="text-xs font-medium" data-i18n="tab.company_exp">Company</span>
   </button>
   <a href="/invoice" class="tab-btn flex-1 py-3 flex flex-col items-center gap-0.5 text-slate-400 active:bg-slate-800 transition-colors">
     <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
@@ -258,7 +264,7 @@ let allOrgs      = [];     // all orgs this user belongs to
 // ─── DATA LAYER ─────────────────────────────────────────────
 const cacheKey  = () => `alawal_cache_${activeOrgId || 'default'}`;
 const API = '/.netlify/functions';
-let appData = { entries: [], drivers: ['Nazir', 'Sheer Haider'], vehicles: [], materials: [] };
+let appData = { entries: [], drivers: ['Nazir', 'Sheer Haider'], vehicles: [], materials: [], sharedExpenses: [] };
 let privacyMode = localStorage.getItem('rb_privacy') !== '0';
 
 // Synchronous read — always returns in-memory state
@@ -375,7 +381,7 @@ function applyRoleUI(isSuperAdmin) {
   }
   // Investors: read-only dashboard view, no entry form
   if (currentRole === 'investor') {
-    document.querySelectorAll('[data-view="entry"], [data-tab="entry"]').forEach(el => el.classList.add('hidden'));
+    document.querySelectorAll('[data-view="entry"], [data-tab="entry"], [data-view="shared"], [data-tab="shared"]').forEach(el => el.classList.add('hidden'));
     showView('daily');
   }
 
@@ -459,25 +465,29 @@ async function switchOrg(orgId) {
   }
 
   // Reload data for the new org
-  appData = { entries: [], drivers: [], vehicles: [], materials: [] };
+  appData = { entries: [], drivers: [], vehicles: [], materials: [], sharedExpenses: [] };
   setSyncStatus('syncing');
   FS = blankFS();
   renderForm();
   const active = document.querySelector('.view:not(.hidden)');
   if (active?.id === 'view-daily')   renderDaily();
   if (active?.id === 'view-monthly') renderMonthly();
+  if (active?.id === 'view-shared')  renderShared();
   try {
-    const [entries, drivers, vehicles, materials] = await Promise.all([apiFetch('entries'), apiFetch('drivers'), apiFetch('vehicles').catch(()=>[]), apiFetch('materials').catch(()=>[])]);
+    const [entries, drivers, vehicles, materials, sharedExpenses] = await Promise.all([apiFetch('entries'), apiFetch('drivers'), apiFetch('vehicles').catch(()=>[]), apiFetch('materials').catch(()=>[]), apiFetch('shared-expenses').catch(()=>[])]);
     appData.entries = entries;
     if (drivers.length) appData.drivers = drivers;
     appData.vehicles = vehicles || [];
     appData.materials = materials || [];
-    if (appData.vehicles.length === 1) FS.vehicle = appData.vehicles[0].plate;
+    appData.sharedExpenses = sharedExpenses || [];
+    const activeVehicles = appData.vehicles.filter(v => v.active !== false);
+    if (activeVehicles.length === 1) FS.vehicle = activeVehicles[0].plate;
     cache();
     setSyncStatus('ok');
     renderForm();
     if (active?.id === 'view-daily')   renderDaily();
     if (active?.id === 'view-monthly') renderMonthly();
+    if (active?.id === 'view-shared')  renderShared();
   } catch (e) {
     setSyncStatus('offline');
   }
@@ -629,22 +639,26 @@ async function initData() {
   // Load from cache and render immediately so the UI is ready when loader fades
   try { const c = JSON.parse(localStorage.getItem(cacheKey())); if (c?.entries) appData = c; } catch {}
   if (!appData.materials) appData.materials = [];
+  if (!appData.sharedExpenses) appData.sharedExpenses = [];
   renderForm();
   hideLoader();
 
   setSyncStatus('syncing');
   try {
-    const [entries, drivers, vehicles, materials] = await Promise.all([apiFetch('entries'), apiFetch('drivers'), apiFetch('vehicles').catch(()=>[]), apiFetch('materials').catch(()=>[])]);
+    const [entries, drivers, vehicles, materials, sharedExpenses] = await Promise.all([apiFetch('entries'), apiFetch('drivers'), apiFetch('vehicles').catch(()=>[]), apiFetch('materials').catch(()=>[]), apiFetch('shared-expenses').catch(()=>[])]);
     appData.entries = entries;
     if (drivers.length) appData.drivers = drivers;
     appData.vehicles = vehicles || [];
     appData.materials = materials || [];
-    if (appData.vehicles.length === 1) FS.vehicle = appData.vehicles[0].plate;
+    appData.sharedExpenses = sharedExpenses || [];
+    const activeVehicles = appData.vehicles.filter(v => v.active !== false);
+    if (activeVehicles.length === 1) FS.vehicle = activeVehicles[0].plate;
     cache();
     setSyncStatus('ok');
     const active = document.querySelector('.view:not(.hidden)');
     if (active?.id === 'view-daily')   renderDaily();
     if (active?.id === 'view-monthly') renderMonthly();
+    if (active?.id === 'view-shared')  renderShared();
     renderForm();
   } catch (e) {
     console.warn('API unavailable, using cache:', e.message);
@@ -1327,12 +1341,19 @@ function renderForm() {
     <div class="bg-white rounded-xl border p-4 mb-4 shadow-sm">
       <h2 class="font-semibold text-slate-700 mb-3">${t('section.day_details')}</h2>
       ${(() => {
-        const vOpts = (data.vehicles||[]).map(v => `<option value="${esc(v.plate)}" ${FS.vehicle===v.plate?'selected':''}>${esc(v.plate)}${v.name?' — '+esc(v.name):''}</option>`).join('');
-        const noVehicles = !(data.vehicles||[]).length;
+        // Inactive vehicles are retired — keep their history but hide them from new entries.
+        // If this entry already points at a now-inactive vehicle (editing an old entry), keep it selectable.
+        const activeVehicles = (data.vehicles||[]).filter(v => v.active !== false);
+        const currentInactive = FS.vehicle && !activeVehicles.some(v => v.plate === FS.vehicle)
+          ? (data.vehicles||[]).find(v => v.plate === FS.vehicle)
+          : null;
+        const vOpts = activeVehicles.map(v => `<option value="${esc(v.plate)}" ${FS.vehicle===v.plate?'selected':''}>${esc(v.plate)}${v.name?' — '+esc(v.name):''}</option>`).join('')
+          + (currentInactive ? `<option value="${esc(currentInactive.plate)}" selected>${esc(currentInactive.plate)}${currentInactive.name?' — '+esc(currentInactive.name):''} (Inactive)</option>` : '');
+        const noVehicles = !activeVehicles.length && !currentInactive;
         return `<div class="mb-3">
           <label class="text-xs font-medium text-gray-500">Vehicle <span class="text-red-500">*</span></label>
           ${noVehicles
-            ? `<div class="mt-1 text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">No vehicles registered. <a href="/settings" class="underline font-medium">Add one in Settings →</a></div>`
+            ? `<div class="mt-1 text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">No active vehicles registered. <a href="/settings" class="underline font-medium">Add one in Settings →</a></div>`
             : `<select id="f-vehicle" class="${INP}" onchange="updateSummary()">
                 <option value="">— Select vehicle —</option>
                 ${vOpts}
@@ -2879,7 +2900,7 @@ function renderVehicleTabs() {
   const vehicles = appData.vehicles || [];
   if (vehicles.length <= 1) { container.classList.add('hidden'); return; }
   container.classList.remove('hidden');
-  const tabs = [{ plate:'all', label:'All Vehicles' }, ...vehicles.map(v=>({ plate:v.plate, label:v.plate+(v.name?' — '+v.name:'') }))];
+  const tabs = [{ plate:'all', label:'All Vehicles' }, ...vehicles.map(v=>({ plate:v.plate, label:v.plate+(v.name?' — '+v.name:'')+(v.active===false?' (Inactive)':'') }))];
   container.innerHTML = tabs.map(tab => `
     <button onclick="setVehicleFilter('${esc(tab.plate)}')"
       class="px-3 py-1.5 rounded-full text-sm font-medium border transition-colors ${selectedVehicle===tab.plate
@@ -2914,6 +2935,34 @@ function renderMonthly() {
   buildMonthly(def);
 }
 
+function sharedOverheadCard(sharedThisMonth, sharedTotalForFilter, vFilter) {
+  if (!sharedThisMonth.length) return '';
+  return `
+    <div class="bg-white rounded-xl border border-slate-200 p-3 mb-4 shadow-sm">
+      <div class="flex justify-between items-center mb-2">
+        <div class="text-xs text-gray-500 uppercase tracking-wide font-medium">🏢 Company Overhead${vFilter?` — ${esc(vFilter)}`:' (This Month)'}</div>
+        <div class="text-lg font-bold text-red-500 prv-num">${Rs(sharedTotalForFilter)}</div>
+      </div>
+      <div class="space-y-1.5">
+        ${sharedThisMonth.map(se => `
+          <details class="text-xs border rounded-lg p-2 group">
+            <summary class="cursor-pointer font-medium text-slate-600 flex justify-between items-center list-none">
+              <span>${esc(se.description)}${se.vendor?` · ${esc(se.vendor)}`:''} <span class="text-gray-400">(${se.date})</span></span>
+              <span class="prv-num shrink-0 ml-2">${Rs(se.amount)}</span>
+            </summary>
+            <div class="mt-2 pt-2 border-t space-y-1">
+              <div class="text-gray-400">Split by ${se.revenue_month} revenue:</div>
+              ${(se.allocations||[]).slice().sort((a,b)=>b.amount-a.amount).map(a => `
+                <div class="flex justify-between ${a.plate===vFilter?'font-semibold text-blue-700':''}">
+                  <span>${esc(a.plate)}${a.name?' — '+esc(a.name):''} <span class="text-gray-400">(${(a.pct*100).toFixed(1)}%)</span></span>
+                  <span class="prv-num">${Rs(a.amount)}</span>
+                </div>`).join('')}
+            </div>
+          </details>`).join('')}
+      </div>
+    </div>`;
+}
+
 function buildMonthly(month) {
   const data = load();
   const vFilter = selectedVehicle && selectedVehicle !== 'all' ? selectedVehicle : null;
@@ -2921,14 +2970,31 @@ function buildMonthly(month) {
   Object.values(mCharts).forEach(c=>{try{c.destroy();}catch{}});
   mCharts = {};
 
+  // Shared (company-wide) expenses recorded this month — each expense's split was
+  // snapshotted when it was added, so this just rolls up its per-vehicle shares.
+  const sharedThisMonth = (data.sharedExpenses||[]).filter(se=>se.date.startsWith(month));
+  const sharedShareFor = (se, plate) => (se.allocations||[]).find(a=>a.plate===plate)?.amount || 0;
+  const sharedTotalForFilter = vFilter
+    ? sharedThisMonth.reduce((s,se)=>s+sharedShareFor(se,vFilter),0)
+    : sharedThisMonth.reduce((s,se)=>s+(se.allocations||[]).reduce((ss,a)=>ss+(+a.amount||0),0),0);
+
   if (!entries.length) {
-    document.getElementById('mcontent').innerHTML = `<div class="text-center py-16 text-gray-400 bg-white rounded-xl border">${t('monthly.no_entries')}</div>`;
+    // Still show overhead for a month with no trips at all (e.g. rent paid before any trips ran).
+    if (sharedThisMonth.length && currentRole !== 'editor') {
+      document.getElementById('mcontent').innerHTML = `
+        <div class="text-center py-6 text-gray-400 bg-white rounded-xl border mb-4">${t('monthly.no_entries')}</div>
+        ${sharedOverheadCard(sharedThisMonth, sharedTotalForFilter, vFilter)}`;
+    } else {
+      document.getElementById('mcontent').innerHTML = `<div class="text-center py-16 text-gray-400 bg-white rounded-xl border">${t('monthly.no_entries')}</div>`;
+    }
     return;
   }
 
   const tot = entries.reduce((a,e)=>{
     const c=calc(e); a.inc+=c.totalInc; a.exp+=c.totalExp; a.prof+=c.profit; a.trips+=e.trips.length; return a;
   },{inc:0,exp:0,prof:0,trips:0});
+  tot.exp  += sharedTotalForFilter;
+  tot.prof -= sharedTotalForFilter;
 
   // Diesel stats for this month (no prevEntries needed)
   const totalDieselLiters = entries.reduce((s,e)=>{
@@ -3131,6 +3197,8 @@ function buildMonthly(month) {
       </div>
     </div>
 
+    ${sharedOverheadCard(sharedThisMonth, sharedTotalForFilter, vFilter)}
+
     <div class="grid sm:grid-cols-2 gap-4 mb-4">
       <div class="bg-white rounded-xl border p-4 shadow-sm">
         <h3 class="font-semibold text-slate-700 mb-3 text-sm">${t('monthly.inc_vs_exp')}</h3>
@@ -3215,9 +3283,121 @@ function buildMonthly(month) {
   });
 }
 
+// ─── COMPANY (SHARED) EXPENSES ──────────────────────────────
+// Overhead that isn't tied to any one trip or vehicle (rent, salaries, etc.).
+// Each one is split across every vehicle ACTIVE at the time it's added,
+// proportional to that vehicle's trip income in the calendar month before
+// its date — the split is snapshotted on the server so it never shifts later.
+function renderShared() {
+  const data = load();
+  const activeVehicles = (data.vehicles||[]).filter(v => v.active !== false);
+  const list = [...(data.sharedExpenses||[])].sort((a,b)=>b.date.localeCompare(a.date));
+
+  document.getElementById('view-shared').innerHTML = `
+    <div class="mb-4">
+      <h1 class="text-xl font-bold text-slate-800">Company Expenses</h1>
+      <p class="text-gray-500 text-sm mt-0.5">Shared overhead — split across active vehicles by last month's revenue share.</p>
+    </div>
+
+    <div class="bg-white rounded-xl border p-4 mb-4 shadow-sm">
+      ${!activeVehicles.length ? `
+        <div class="text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+          No active vehicles — add or reactivate a vehicle in <a href="/settings" class="underline font-medium">Settings</a> before adding a shared expense.
+        </div>` : `
+        <div id="shared-error" class="hidden mb-2 text-xs text-red-500"></div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <div>
+            <label class="text-xs font-medium text-gray-500">Date</label>
+            <input id="se-date" type="date" value="${new Date().toISOString().slice(0,10)}" class="${INP}">
+          </div>
+          <div class="sm:col-span-2">
+            <label class="text-xs font-medium text-gray-500">Description</label>
+            <input id="se-desc" type="text" placeholder="e.g. Office Rent" class="${INP}">
+          </div>
+          <div>
+            <label class="text-xs font-medium text-gray-500">Vendor <span class="text-gray-400 font-normal">(optional)</span></label>
+            <input id="se-vendor" type="text" placeholder="Optional" class="${INP}">
+          </div>
+          <div class="sm:col-span-4">
+            <label class="text-xs font-medium text-gray-500">Amount</label>
+            <input id="se-amt" type="number" placeholder="0" class="${INP}">
+          </div>
+        </div>
+        <button onclick="addSharedExpense()" id="se-add-btn" class="mt-3 bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg text-sm font-medium">Add &amp; Split</button>
+      `}
+    </div>
+
+    <div class="bg-white rounded-xl border shadow-sm">
+      <div class="p-3 border-b font-semibold text-slate-700">History</div>
+      <div id="shared-list" class="p-3 space-y-2">
+        ${list.length ? list.map(se => sharedExpenseCard(se)).join('') : '<div class="text-center py-10 text-gray-400 text-sm">No company expenses recorded yet.</div>'}
+      </div>
+    </div>`;
+}
+
+function sharedExpenseCard(se) {
+  const rows = (se.allocations||[]).slice().sort((a,b)=>b.amount-a.amount).map(a => `
+    <div class="flex justify-between text-xs py-1">
+      <span>${esc(a.plate)}${a.name?' — '+esc(a.name):''} <span class="text-gray-400">(${(a.pct*100).toFixed(1)}% · ${Rs(a.revenue)} revenue)</span></span>
+      <span class="font-medium prv-num">${Rs(a.amount)}</span>
+    </div>`).join('');
+  return `
+    <details class="border rounded-lg p-3">
+      <summary class="cursor-pointer flex justify-between items-center list-none">
+        <div class="min-w-0">
+          <div class="font-medium text-slate-700 truncate">${esc(se.description)}</div>
+          <div class="text-xs text-gray-400">${se.date}${se.vendor?' · '+esc(se.vendor):''} · split by ${se.revenue_month} revenue</div>
+        </div>
+        <div class="flex items-center gap-3 shrink-0 ml-2">
+          <span class="font-bold text-slate-800 prv-num">${Rs(se.amount)}</span>
+          ${currentRole==='admin' ? `<button onclick="event.preventDefault();event.stopPropagation();deleteSharedExpense('${se.id}')" class="text-red-400 hover:text-red-600 text-xs">Delete</button>` : ''}
+        </div>
+      </summary>
+      <div class="mt-2 pt-2 border-t">${rows || '<span class="text-xs text-gray-400">No allocation recorded.</span>'}</div>
+    </details>`;
+}
+
+async function addSharedExpense() {
+  const errEl = document.getElementById('shared-error');
+  errEl.classList.add('hidden');
+  const date        = document.getElementById('se-date').value;
+  const description = document.getElementById('se-desc').value.trim();
+  const vendor       = document.getElementById('se-vendor').value.trim();
+  const amount       = +document.getElementById('se-amt').value || 0;
+  if (!date || !description || amount <= 0) {
+    errEl.textContent = 'Date, description, and a positive amount are required.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  const btn = document.getElementById('se-add-btn');
+  btn.textContent = 'Splitting…';
+  btn.disabled = true;
+  try {
+    const created = await apiFetch('shared-expenses', { method: 'POST', body: { date, description, vendor, amount } });
+    appData.sharedExpenses = [created, ...(appData.sharedExpenses||[])];
+    cache();
+    renderShared();
+  } catch (e) {
+    errEl.textContent = 'Failed: ' + e.message;
+    errEl.classList.remove('hidden');
+    btn.textContent = 'Add & Split';
+    btn.disabled = false;
+  }
+}
+
+async function deleteSharedExpense(id) {
+  if (!confirm('Delete this shared expense? It will be removed from every vehicle\'s overhead split.')) return;
+  try {
+    await apiFetch(`shared-expenses?id=${id}`, { method: 'DELETE' });
+    appData.sharedExpenses = (appData.sharedExpenses||[]).filter(se => se.id !== id);
+    cache();
+    renderShared();
+  } catch (e) { alert('Failed: ' + e.message); }
+}
+
 // ─── VIEW SWITCHING ─────────────────────────────────────────
 function showView(name) {
-  if (name === 'entry' && currentRole === 'investor') name = 'daily';
+  if ((name === 'entry' || name === 'shared') && currentRole === 'investor') name = 'daily';
 
   document.querySelectorAll('.view').forEach(v=>v.classList.add('hidden'));
   document.getElementById('view-'+name).classList.remove('hidden');
@@ -3239,6 +3419,7 @@ function showView(name) {
   if (name==='entry')   renderForm();
   if (name==='daily')   renderDaily();
   if (name==='monthly') renderMonthly();
+  if (name==='shared')  renderShared();
 }
 
 // ─── EXPORT TO EXCEL ────────────────────────────────────────
@@ -3316,6 +3497,19 @@ function exportData() {
   ws4['!cols'] = [24,16,18,14,20,18].map(w=>({wch:w}));
   XLSX.utils.book_append_sheet(wb, ws4, 'Client Balance');
 
+  // ── Sheet 5: Company Expenses (shared overhead, one row per vehicle split) ──
+  const sharedRows = [
+    ['Date', 'Description', 'Vendor', 'Total Amount', 'Revenue Month', 'Vehicle', 'Vehicle Revenue', 'Share %', 'Allocated Amount']
+  ];
+  [...(appData.sharedExpenses||[])].sort((a,b)=>a.date.localeCompare(b.date)).forEach(se => {
+    (se.allocations||[]).forEach(a => {
+      sharedRows.push([se.date, se.description, se.vendor||'', se.amount, se.revenue_month, a.plate, a.revenue, +(a.pct*100).toFixed(1), a.amount]);
+    });
+  });
+  const ws5 = XLSX.utils.aoa_to_sheet(sharedRows);
+  ws5['!cols'] = [10,22,16,13,13,12,15,9,16].map(w=>({wch:w}));
+  XLSX.utils.book_append_sheet(wb, ws5, 'Company Expenses');
+
   const date = new Date().toISOString().slice(0,10);
   XLSX.writeFile(wb, `AlAwal-Ledger-${date}.xlsx`);
 }
@@ -3325,6 +3519,7 @@ const TRANSLATIONS = {
   en: {
     // Nav / tabs
     'nav.new_entry':'+ New Entry','nav.daily':'Daily View','nav.dashboard':'Dashboard',
+    'nav.company_exp':'🏢 Company Exp','tab.company_exp':'Company',
     'nav.export':'↓ Export Excel','nav.manage_team':'👥 Manage Team',
     'nav.superadmin':'⚡ Superadmin Panel','nav.sign_out':'→ Sign Out',
     'nav.subtitle':'Daily Ledger System','lang.toggle':'اردو',
@@ -3418,6 +3613,7 @@ const TRANSLATIONS = {
   ur: {
     // Nav / tabs
     'nav.new_entry':'+ نئی اندراج','nav.daily':'روزانہ','nav.dashboard':'ڈیش بورڈ',
+    'nav.company_exp':'🏢 کمپنی اخراجات','tab.company_exp':'کمپنی',
     'nav.export':'↓ ایکسل','nav.manage_team':'👥 ٹیم',
     'nav.superadmin':'⚡ سپر ایڈمن','nav.sign_out':'→ لاگ آؤٹ',
     'nav.subtitle':'روزانہ کھاتہ','lang.toggle':'English',
@@ -3540,6 +3736,7 @@ function setLang(lang) {
   if (active?.id === 'view-entry')   renderForm();
   if (active?.id === 'view-daily')   renderDaily();
   if (active?.id === 'view-monthly') renderMonthly();
+  if (active?.id === 'view-shared')  renderShared();
 }
 
 function toggleLang() { setLang(currentLang === 'en' ? 'ur' : 'en'); }
