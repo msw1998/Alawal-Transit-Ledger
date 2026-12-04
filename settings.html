@@ -349,14 +349,25 @@ let _editingMemberId = null;
 function esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
 async function apiFetch(path, opts = {}) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (_session?.access_token) headers['Authorization'] = `Bearer ${_session.access_token}`;
-  if (_orgId) headers['X-Org-Id'] = _orgId;
-  const r = await fetch(`${API}/${path}`, {
-    method: opts.method || 'GET',
-    headers,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  const doFetch = () => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (_session?.access_token) headers['Authorization'] = `Bearer ${_session.access_token}`;
+    if (_orgId) headers['X-Org-Id'] = _orgId;
+    return fetch(`${API}/${path}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  };
+  let r = await doFetch();
+  if (r.status === 401 && _sb) {
+    // Access token likely went stale while the tab sat idle — refresh once and retry.
+    try {
+      const { data } = await _sb.auth.refreshSession();
+      if (data?.session) _session = data.session;
+    } catch {}
+    r = await doFetch();
+  }
   const text = await r.text();
   let data;
   try { data = JSON.parse(text); } catch { data = text; }
