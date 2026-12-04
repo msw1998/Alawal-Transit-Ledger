@@ -85,8 +85,21 @@
 const API = '/.netlify/functions';
 let _sb = null;
 
+// A failed browser fetch() (dropped mobile connection, DNS hiccup, etc.) surfaces as a raw,
+// unhelpful "Failed to fetch" / "NetworkError" / "Load failed" message — translate it.
+function friendlyAuthError(error) {
+  const msg = error?.message || '';
+  return /failed to fetch|networkerror|load failed/i.test(msg)
+    ? 'Couldn\'t reach the server. Check your internet connection and try again.'
+    : msg;
+}
+
 async function init() {
-  const cfg = await fetch(`${API}/config`).then(r => r.json()).catch(() => ({}));
+  const cfg = await fetch(`${API}/config`).then(r => r.json()).catch(() => null);
+  if (!cfg) {
+    showError('Couldn\'t reach the server. Check your internet connection and try again.');
+    return;
+  }
   if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
     showError('Configuration error. Contact administrator.');
     return;
@@ -123,9 +136,14 @@ async function handleLogin(e) {
   // Allow plain usernames — append fixed domain used by Create Account
   if (!email.includes('@')) email = email + '@routebook.internal';
 
-  const { error } = await _sb.auth.signInWithPassword({ email, password });
+  let { error } = await _sb.auth.signInWithPassword({ email, password });
+  if (error && /failed to fetch|networkerror|load failed/i.test(error.message || '')) {
+    // A single dropped request on a weak mobile connection shouldn't block sign-in — retry once.
+    await new Promise(res => setTimeout(res, 1000));
+    ({ error } = await _sb.auth.signInWithPassword({ email, password }));
+  }
   if (error) {
-    showError(error.message);
+    showError(friendlyAuthError(error));
     btn.textContent = 'Sign In';
     btn.disabled = false;
     return;
@@ -141,7 +159,7 @@ async function handleForgot(e) {
   const { error } = await _sb.auth.resetPasswordForEmail(email, {
     redirectTo: `${siteUrl}/login`,
   });
-  if (error) { showError(error.message); return; }
+  if (error) { showError(friendlyAuthError(error)); return; }
   showInfo('Reset link sent! Check your inbox.');
   showLogin();
 }
@@ -162,7 +180,7 @@ async function handleReset(e) {
   const newPassword = document.getElementById('new-password').value;
   const { error } = await _sb.auth.updateUser({ password: newPassword });
   if (error) {
-    showError(error.message);
+    showError(friendlyAuthError(error));
     btn.textContent = 'Update Password';
     btn.disabled = false;
     return;
