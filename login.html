@@ -94,14 +94,32 @@ function friendlyAuthError(error) {
     : msg;
 }
 
-async function init() {
-  const cfg = await fetch(`${API}/config`).then(r => r.json()).catch(() => null);
-  if (!cfg) {
-    showError('Couldn\'t reach the server. Check your internet connection and try again.');
-    return;
+// Fetches /config, retrying once — a cold start or a dropped mobile request can make this
+// fail (or come back incomplete) on the very first try without anything actually being misconfigured.
+async function fetchConfig(retriesLeft) {
+  try {
+    const r = await fetch(`${API}/config`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const cfg = await r.json();
+    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) throw new Error('missing-config');
+    return cfg;
+  } catch (e) {
+    if (retriesLeft > 0) {
+      await new Promise(res => setTimeout(res, 700));
+      return fetchConfig(retriesLeft - 1);
+    }
+    throw e;
   }
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    showError('Configuration error. Contact administrator.');
+}
+
+async function init() {
+  let cfg;
+  try {
+    cfg = await fetchConfig(1);
+  } catch (e) {
+    showError(e.message === 'missing-config'
+      ? 'Configuration error. Contact administrator.'
+      : 'Couldn\'t reach the server. Check your internet connection and try again.');
     return;
   }
   _sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);

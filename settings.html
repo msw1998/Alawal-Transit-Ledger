@@ -424,11 +424,32 @@ function applyRole(isAdmin) {
 }
 
 // ── Init ──────────────────────────────────────────────
+// Fetches /config, retrying once — a cold start or a dropped mobile request can make this
+// fail (or come back incomplete) on the very first try without anything actually being misconfigured.
+async function fetchConfig(retriesLeft) {
+  try {
+    const r = await fetch(`${API}/config`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const cfg = await r.json();
+    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) throw new Error('missing-config');
+    return cfg;
+  } catch (e) {
+    if (retriesLeft > 0) {
+      await new Promise(res => setTimeout(res, 700));
+      return fetchConfig(retriesLeft - 1);
+    }
+    throw e;
+  }
+}
+
 async function init() {
-  const cfg = await fetch(`${API}/config`).then(r => r.json()).catch(() => ({}));
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
+  let cfg;
+  try {
+    cfg = await fetchConfig(1);
+  } catch (e) {
     hideLoader();
-    document.body.innerHTML = '<div class="p-8 text-red-600">Configuration error. Contact administrator.</div>';
+    const msg = e.message === 'missing-config' ? 'Configuration error. Contact administrator.' : 'Couldn\'t reach the server. Check your internet connection and try again.';
+    document.body.innerHTML = `<div class="p-8 text-center"><div class="text-red-600 mb-3">${msg}</div><button onclick="location.reload()" class="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg text-sm font-medium">Retry</button></div>`;
     return;
   }
   _sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);

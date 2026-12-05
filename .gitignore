@@ -1,6 +1,12 @@
 .env
+.env.backup-old-project
 node_modules/
 
 # Local Netlify folder
 .netlify
 deno.lock
+
+# Region migration — local-only credentials and generated data (contains emails/temp passwords)
+migration/.env.migration
+migration/*.json
+migration/*.sql

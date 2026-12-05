@@ -88,6 +88,43 @@ ALTER TABLE superadmins    DISABLE ROW LEVEL SECURITY;
 -- ============================================================
 
 -- ============================================================
+-- Organizations: extra business-info columns used by Settings
+-- ============================================================
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS address  TEXT DEFAULT '';
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS phone    TEXT DEFAULT '';
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS logo_url TEXT DEFAULT '';
+
+-- ============================================================
+-- Vehicles (fleet per org) + Materials (trip autocomplete per org)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS vehicles (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id      UUID        NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  plate       TEXT        NOT NULL,
+  name        TEXT        DEFAULT '',
+  active      BOOLEAN     NOT NULL DEFAULT true,
+  created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_vehicles_org_id ON vehicles(org_id);
+ALTER TABLE vehicles DISABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS materials (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id      UUID        NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  name        TEXT        NOT NULL,
+  created_at  TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_materials_org_id ON materials(org_id);
+ALTER TABLE materials DISABLE ROW LEVEL SECURITY;
+
+-- ============================================================
+-- Investor role: read-only, scoped to specific vehicles
+-- ============================================================
+ALTER TABLE org_members DROP CONSTRAINT IF EXISTS org_members_role_check;
+ALTER TABLE org_members ADD CONSTRAINT org_members_role_check CHECK (role IN ('admin', 'editor', 'investor'));
+ALTER TABLE org_members ADD COLUMN IF NOT EXISTS allowed_vehicles UUID[] DEFAULT '{}';
+
+-- ============================================================
 -- Vehicle active/inactive flag + Company (shared) Expenses
 -- Run in: Supabase Dashboard → SQL Editor
 -- ============================================================
