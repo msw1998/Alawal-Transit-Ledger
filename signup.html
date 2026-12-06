@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Create Account | RouteBook</title>
 <script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body class="bg-slate-900 min-h-screen flex items-center justify-center px-4 py-8">
 
@@ -116,42 +115,42 @@
 
 <script>
 const API = '/.netlify/functions';
-let _sb   = null;
 let _session = null;
 let _fullName = '';
+let _recoveryToken = null;
 
-// Detect invite link before SDK initialises (SDK consumes the hash)
+// Detect invite link (holds an #access_token=...&type=invite fragment)
 const _isInvite = window.location.hash.includes('type=invite');
 
+// ── Local session management — the browser never talks to supabase.co directly
+//    (some mobile carriers block that domain outright); every auth operation
+//    goes through our own /auth Netlify Function instead. ──
+const SESSION_KEY = 'rb_session';
+function saveSession(s) { _session = s; localStorage.setItem(SESSION_KEY, JSON.stringify(s)); }
+
+async function authAction(action, body) {
+  const r = await fetch(`${API}/auth?action=${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
 async function init() {
-  const cfg = await fetch(`${API}/config`).then(r => r.json()).catch(() => ({}));
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    alert('Configuration error. Contact administrator.');
+  if (_isInvite) {
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    _recoveryToken = hash.get('access_token');
+    showInviteStep();
     return;
   }
-  _sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
 
-  // Handle invite link OR normal already-signed-in case
-  _sb.auth.onAuthStateChange(async (event, session) => {
-    if (event === 'SIGNED_IN' && session && !_session) {
-      _session = session;
-      if (_isInvite) {
-        showInviteStep();
-        return;
-      }
-      const profile = await apiFetch('org-auth?action=profile').catch(() => null);
-      if (profile && !profile.needsOrg) {
-        window.location.href = '/dashboard';
-      } else {
-        showStep2();
-      }
-    }
-  });
-
-  // If user arrives already signed in (not from an invite hash)
-  const { data: { session } } = await _sb.auth.getSession();
-  if (session && !_isInvite) {
-    _session = session;
+  // If user arrives already signed in
+  const stored = localStorage.getItem(SESSION_KEY);
+  if (stored) {
+    _session = JSON.parse(stored);
     const profile = await apiFetch('org-auth?action=profile').catch(() => null);
     if (profile && !profile.needsOrg) {
       window.location.href = '/dashboard';
@@ -184,25 +183,16 @@ async function handleAccountStep(e) {
   const password = document.getElementById('password').value;
   _fullName = document.getElementById('full-name').value.trim();
 
-  const { data, error } = await _sb.auth.signUp({ email, password });
-  if (error) {
+  try {
+    const session = await authAction('signup', { email, password });
+    saveSession(session);
+    showStep2();
+  } catch (error) {
     document.getElementById('error-box-1').textContent = error.message;
     document.getElementById('error-box-1').classList.remove('hidden');
     btn.textContent = 'Continue →';
     btn.disabled = false;
-    return;
   }
-  // session is null when Supabase email confirmation is enabled.
-  // Disable it in Supabase: Authentication → Providers → Email → uncheck "Confirm email"
-  if (!data.session) {
-    document.getElementById('error-box-1').textContent = 'Please disable "Confirm email" in Supabase → Authentication → Providers → Email, then try again.';
-    document.getElementById('error-box-1').classList.remove('hidden');
-    btn.textContent = 'Continue →';
-    btn.disabled = false;
-    return;
-  }
-  _session = data.session;
-  showStep2();
 }
 
 async function handleOrgStep(e) {
@@ -248,18 +238,16 @@ async function handleInviteStep(e) {
 
   const password = document.getElementById('invite-password').value;
 
-  const { data: updateData, error } = await _sb.auth.updateUser({ password });
-  if (error) {
+  try {
+    const session = await authAction('set-password', { accessToken: _recoveryToken, newPassword: password });
+    saveSession(session);
+  } catch (error) {
     document.getElementById('error-box-invite').textContent = error.message;
     document.getElementById('error-box-invite').classList.remove('hidden');
     btn.textContent = 'Activate Account →';
     btn.disabled = false;
     return;
   }
-
-  // Refresh session after password update so the new token is in place
-  const { data: { session: fresh } } = await _sb.auth.getSession();
-  if (fresh) _session = fresh;
 
   // Confirm org membership exists before entering the app
   const profile = await apiFetch('org-auth?action=profile').catch(() => null);

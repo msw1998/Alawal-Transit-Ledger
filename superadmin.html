@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Superadmin | RouteBook</title>
 <script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body class="bg-gray-100 min-h-screen">
 
@@ -75,25 +74,26 @@
 
 <script>
 const API = '/.netlify/functions';
-let _sb = null;
+const SESSION_KEY = 'rb_session';
+let _session = null;
 let _token = null;
 
-async function init() {
-  const cfg = await fetch(`${API}/config`).then(r => r.json()).catch(() => ({}));
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    showError('Configuration error.');
-    return;
-  }
-  _sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
-
-  const { data: { session } } = await _sb.auth.getSession();
-  if (!session) { window.location.href = '/login'; return; }
-  _token = session.access_token;
-
-  _sb.auth.onAuthStateChange((e, s) => {
-    if (e === 'SIGNED_OUT') window.location.href = '/login';
-    if (s) _token = s.access_token;
+async function authAction(action, body) {
+  const r = await fetch(`${API}/auth?action=${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
   });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+async function init() {
+  const stored = localStorage.getItem(SESSION_KEY);
+  if (!stored) { window.location.href = '/login'; return; }
+  _session = JSON.parse(stored);
+  _token = _session.access_token;
 
   loadOrgs();
 }
@@ -103,9 +103,17 @@ async function loadOrgs() {
   document.getElementById('org-table').classList.add('hidden');
   document.getElementById('error-msg').classList.add('hidden');
 
-  const r = await fetch(`${API}/superadmin-api`, {
+  let r = await fetch(`${API}/superadmin-api`, {
     headers: { Authorization: `Bearer ${_token}` },
   });
+  if (r.status === 401 && _session?.refresh_token) {
+    try {
+      const fresh = await authAction('refresh', { refreshToken: _session.refresh_token });
+      _session = fresh; _token = fresh.access_token;
+      localStorage.setItem(SESSION_KEY, JSON.stringify(fresh));
+    } catch {}
+    r = await fetch(`${API}/superadmin-api`, { headers: { Authorization: `Bearer ${_token}` } });
+  }
 
   if (r.status === 403) {
     showError('Access denied. You are not a superadmin.');
@@ -159,8 +167,8 @@ async function loadOrgs() {
   document.getElementById('org-table').classList.remove('hidden');
 }
 
-async function logout() {
-  await _sb.auth.signOut();
+function logout() {
+  localStorage.removeItem(SESSION_KEY);
   window.location.href = '/login';
 }
 

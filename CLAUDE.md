@@ -33,14 +33,23 @@ The app calculates daily profit/loss, tracks driver cash balance, and generates 
 
 ### CDN scripts in use (index.html)
 - `https://cdn.tailwindcss.com`
-- `https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2`
 - `https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js`
 - `https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js`
 
 ### CDN scripts in use (invoice.html)
-- All of the above except Chart.js and SheetJS
+- `https://cdn.tailwindcss.com`
 - `https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js`
 - `https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js`
+
+> **No `@supabase/supabase-js` in the browser, anywhere.** Some mobile carriers block the
+> `supabase.co` domain outright (confirmed on AlAwal Transit's network — region makes no
+> difference, the whole domain is blocked). Every page used to call `_sb.auth.*` /
+> `_sb.storage.*` directly from the browser; all of that is now proxied through
+> `netlify/functions/auth.js` (login, signup, password reset/change, session refresh) and
+> `org-auth.js`'s `upload-logo` action (logo storage upload) instead — the browser only ever
+> talks to `routebook.peartech.org` (Netlify), never to `supabase.co` directly. Do not
+> reintroduce `window.supabase.createClient(...)` or the CDN script in any page; it will
+> silently break for anyone on a carrier that blocks that domain.
 
 ---
 
@@ -61,7 +70,8 @@ The app calculates daily profit/loss, tracks driver cash balance, and generates 
 ├── CLAUDE.md           # This file
 ├── .env.example        # Template for new project setup
 └── netlify/functions/
-    ├── config.js            # Returns SUPABASE_URL + SUPABASE_ANON_KEY to frontend
+    ├── config.js            # Returns SUPABASE_URL + SUPABASE_ANON_KEY (unused by the frontend now — kept for reference)
+    ├── auth.js               # Proxies ALL browser→Supabase-Auth calls (login, signup, refresh, password reset/change) — see Auth Model
     ├── entries.js           # CRUD for daily ledger entries (scoped to org; filters by vehicle for investor role)
     ├── drivers.js           # CRUD for driver list (scoped to org)
     ├── vehicles.js          # CRUD + active/inactive toggle for the vehicle fleet (scoped to org)
@@ -165,8 +175,18 @@ In Supabase Dashboard → Authentication → URL Configuration → Redirect URLs
 
 ## Auth Model
 
-- Email+password via Supabase Auth
-- **Username logins**: plain usernames (no `@`) stored as `username@routebook.internal`. Both `login.html` and team management auto-append `@routebook.internal` when no `@` is present.
+- Email+password via Supabase Auth — but the browser never talks to Supabase directly.
+  All auth operations go through `netlify/functions/auth.js`:
+  - `POST auth?action=login` — `{ email, password }` → session (auto-appends `@routebook.internal` for plain usernames)
+  - `POST auth?action=refresh` — `{ refreshToken }` → new session (used on a 401 instead of a token idle-timeout)
+  - `POST auth?action=signup` — `{ email, password }` → session (new business owner, signup.html step 1)
+  - `POST auth?action=request-reset` — `{ email, redirectTo }` → sends the reset email
+  - `POST auth?action=set-password` — `{ accessToken, newPassword }` → verifies the recovery/invite link's token server-side, sets the password via the admin API, signs in fresh, returns a session. Used by both the password-reset flow (login.html) and invite acceptance (signup.html)
+  - `POST auth?action=update-password` — `{ newPassword }` (needs `Authorization: Bearer`) → self-service password change from Settings
+  - Logo upload is similarly proxied via `org-auth?action=upload-logo` (base64 data URL in, public URL out) instead of the browser calling Supabase Storage directly.
+  - A session (`{ access_token, refresh_token, expires_at, user: { id, email } }`) is stored client-side in `localStorage` under `rb_session`; every page's `apiFetch` sends `access_token` as the bearer token and calls `auth?action=refresh` on a 401 instead of relying on `@supabase/supabase-js`'s own refresh (which would call `supabase.co` directly from the browser).
+  - **Why:** some mobile carriers block the `supabase.co` domain outright (observed on AlAwal Transit's network, independent of Supabase project region) — so nothing in the browser may call it, ever.
+- **Username logins**: plain usernames (no `@`) stored as `username@routebook.internal`. Both `auth.js`'s `login` action and team management auto-append `@routebook.internal` when no `@` is present.
 - Multi-tenant: active org tracked in `localStorage` as `activeOrg_${userId}`
 - JWT sent as `Authorization: Bearer <token>` on every API call
 - Active org sent as `X-Org-Id: <orgId>` header
@@ -181,7 +201,7 @@ In Supabase Dashboard → Authentication → URL Configuration → Redirect URLs
 
 Key globals:
 ```javascript
-let _sb, _jwtToken, currentUser, currentRole, currentOrg, activeOrgId, allOrgs
+let _jwtToken, _refreshToken, currentUser, currentRole, currentOrg, activeOrgId, allOrgs
 let appData = { entries: [], drivers: [], vehicles: [], materials: [], sharedExpenses: [] }
 let FS = null  // current form state
 ```
@@ -260,15 +280,25 @@ Applied in `applyRoleUI()` for editor role.
 ### localStorage Keys
 - `alawal_cache_<orgId>` — cached appData for offline use
 - `activeOrg_<userId>` — last selected org ID
+- `rb_session` — `{ access_token, refresh_token, expires_at, user: { id, email } }`, set by `auth.js`'s login/signup/refresh/set-password responses; read by every page's `apiFetch` instead of `@supabase/supabase-js`
 
 ---
 
 ## Netlify Functions API
 
-All functions verify `Authorization: Bearer <JWT>` + `X-Org-Id` header.
+All functions (except `auth.js`'s public actions) verify `Authorization: Bearer <JWT>` + `X-Org-Id` header.
+
+### `auth.js` — POST `/.netlify/functions/auth?action=<action>`
+Proxies every browser→Supabase-Auth call (see Auth Model above for why: `supabase.co` is blocked on some mobile carriers). Public except `update-password`.
+- `login` — `{ email, password }` → session
+- `refresh` — `{ refreshToken }` → session
+- `signup` — `{ email, password }` → session
+- `request-reset` — `{ email, redirectTo }` → `{ ok: true }`, sends reset email
+- `set-password` — `{ accessToken, newPassword }` → session (recovery/invite link → password)
+- `update-password` — `{ newPassword }`, requires Bearer JWT → `{ ok: true }`
 
 ### `config.js` — GET `/.netlify/functions/config`
-Returns `{ supabaseUrl, supabaseAnonKey }`. No auth required.
+Returns `{ supabaseUrl, supabaseAnonKey }`. No auth required. Not called by any page anymore (kept for reference/future use) — see Auth Model.
 
 ### `entries.js` — `/.netlify/functions/entries`
 - `GET` — list all entries for the org
@@ -308,6 +338,7 @@ Returns `{ supabaseUrl, supabaseAnonKey }`. No auth required.
 | `create-account` | POST | admin | Creates account directly `{ email/username, password, role, allowedVehicles? }`. Auto-appends `@routebook.internal` to plain usernames. |
 | `update-member-vehicles` | POST | admin | Updates an investor's `allowed_vehicles` (`{ memberId, allowedVehicles }`) |
 | `update-org` | POST | admin | Updates `{ name, address, phone, logoUrl }` |
+| `upload-logo` | POST | admin | `{ dataUrl, ext }` (base64 image, max 2MB) → `{ publicUrl }`. Proxies the Storage upload server-side so the browser never calls Supabase Storage directly |
 
 ---
 

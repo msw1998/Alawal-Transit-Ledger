@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Invoice Generator | RouteBook</title>
 <script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <style>
@@ -228,7 +227,6 @@
 
 <script>
 const API = '/.netlify/functions';
-let _sb = null;
 let _session = null;
 let _orgId = null;
 let _currentUser = null;
@@ -238,15 +236,42 @@ let bomItems = [{ desc: '', qty: 1, unit: '', rate: 0 }];
 function esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function fmtNum(n) { return (+n||0).toLocaleString('en-PK'); }
 
-async function apiFetch(path, opts = {}) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (_session?.access_token) headers['Authorization'] = `Bearer ${_session.access_token}`;
-  if (_orgId) headers['X-Org-Id'] = _orgId;
-  const r = await fetch(`${API}/${path}`, {
-    method: opts.method || 'GET',
-    headers,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+// ── Local session management — the browser never talks to supabase.co directly
+//    (some mobile carriers block that domain outright); every auth operation
+//    goes through our own /auth Netlify Function instead. ──
+const SESSION_KEY = 'rb_session';
+function saveSession(s) { _session = s; localStorage.setItem(SESSION_KEY, JSON.stringify(s)); }
+
+async function authAction(action, body) {
+  const r = await fetch(`${API}/auth?action=${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
   });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+async function apiFetch(path, opts = {}) {
+  const doFetch = () => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (_session?.access_token) headers['Authorization'] = `Bearer ${_session.access_token}`;
+    if (_orgId) headers['X-Org-Id'] = _orgId;
+    return fetch(`${API}/${path}`, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  };
+  let r = await doFetch();
+  if (r.status === 401 && _session?.refresh_token) {
+    try {
+      const fresh = await authAction('refresh', { refreshToken: _session.refresh_token });
+      saveSession(fresh);
+    } catch {}
+    r = await doFetch();
+  }
   const text = await r.text();
   let data;
   try { data = JSON.parse(text); } catch { data = text; }
@@ -260,16 +285,10 @@ function hideLoader() {
 }
 
 async function init() {
-  const cfg = await fetch(`${API}/config`).then(r => r.json()).catch(() => ({}));
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    hideLoader();
-    return;
-  }
-  _sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
-  const { data: { session } } = await _sb.auth.getSession();
-  if (!session) { window.location.href = '/login'; return; }
-  _session = session;
-  _currentUser = session.user;
+  const stored = localStorage.getItem(SESSION_KEY);
+  if (!stored) { window.location.href = '/login'; return; }
+  _session = JSON.parse(stored);
+  _currentUser = _session.user;
   _orgId = localStorage.getItem(`activeOrg_${_currentUser.id}`) || null;
 
   try {

@@ -241,6 +241,25 @@ exports.handler = async (event) => {
       return ok({ ok: true });
     }
 
+    // ── POST upload-logo (admin only) ────────────────────────
+    // Browser sends the image as a data URL — uploaded here (service_role) instead
+    // of the browser calling Supabase Storage directly, since that's also supabase.co.
+    if (action === 'upload-logo' && event.httpMethod === 'POST') {
+      const ctx = await getCtx(event);
+      if (!ctx || ctx.role !== 'admin') return err(403, 'Admins only');
+      const { dataUrl, ext } = JSON.parse(event.body || '{}');
+      const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUrl || '');
+      if (!m) return err(400, 'Invalid image data');
+      const [, contentType, base64] = m;
+      const buffer = Buffer.from(base64, 'base64');
+      if (buffer.length > 2 * 1024 * 1024) return err(400, 'Image must be under 2 MB');
+      const path = `${ctx.orgId}/logo.${(ext || 'jpg').toLowerCase()}`;
+      const { error: upErr } = await supabase.storage.from('org-logos').upload(path, buffer, { contentType, upsert: true });
+      if (upErr) throw upErr;
+      const { data } = supabase.storage.from('org-logos').getPublicUrl(path);
+      return ok({ publicUrl: data.publicUrl });
+    }
+
     return err(404, 'Unknown action');
   } catch (e) {
     console.error('org-auth error:', e);

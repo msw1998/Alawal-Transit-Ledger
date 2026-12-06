@@ -8,7 +8,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.tailwindcss.com"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
@@ -251,8 +250,8 @@ body.lang-ur .ltr { direction: ltr; unicode-bidi: embed; }
 
 <script>
 // ─── AUTH STATE ─────────────────────────────────────────────
-let _sb          = null;   // Supabase JS client
 let _jwtToken    = null;   // Current access token
+let _refreshToken = null;  // Current refresh token
 let currentUser  = null;   // Supabase user object
 let currentRole  = null;   // 'admin' | 'editor' | 'investor'
 let currentAllowedVehicles = [];
@@ -286,6 +285,24 @@ function setSyncStatus(s) {
   });
 }
 
+// ── Local session management — the browser never talks to supabase.co directly
+//    (some mobile carriers block that domain outright); every auth operation
+//    goes through our own /auth Netlify Function instead. ──
+const SESSION_KEY = 'rb_session';
+function saveSession(s) { _jwtToken = s.access_token; _refreshToken = s.refresh_token; localStorage.setItem(SESSION_KEY, JSON.stringify(s)); }
+function clearSession() { _jwtToken = null; _refreshToken = null; localStorage.removeItem(SESSION_KEY); }
+
+async function authAction(action, body) {
+  const r = await fetch(`${API}/auth?action=${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
 // API helper — always attaches JWT + active org so backend can verify identity + org
 async function apiFetch(path, opts = {}) {
   const doFetch = () => {
@@ -307,12 +324,12 @@ async function apiFetch(path, opts = {}) {
     await new Promise(res => setTimeout(res, 800));
     r = await doFetch();
   }
-  if (r.status === 401 && _sb) {
+  if (r.status === 401 && _refreshToken) {
     // Access token likely went stale while the tab sat idle (sleep, background tab) —
     // refresh it once and retry before giving up, instead of surfacing a false "unauthorized".
     try {
-      const { data } = await _sb.auth.refreshSession();
-      if (data?.session?.access_token) _jwtToken = data.session.access_token;
+      const fresh = await authAction('refresh', { refreshToken: _refreshToken });
+      saveSession(fresh);
     } catch {}
     r = await doFetch();
   }
@@ -321,56 +338,20 @@ async function apiFetch(path, opts = {}) {
 }
 
 // ─── AUTH ────────────────────────────────────────────────────
-// Fetches /config, retrying once — a cold start or a dropped mobile request can make this
-// fail (or come back incomplete) on the very first try without anything actually being misconfigured.
-async function fetchConfig(retriesLeft) {
-  try {
-    const r = await fetch(`${API}/config`);
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const cfg = await r.json();
-    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) throw new Error('missing-config');
-    return cfg;
-  } catch (e) {
-    if (retriesLeft > 0) {
-      await new Promise(res => setTimeout(res, 700));
-      return fetchConfig(retriesLeft - 1);
-    }
-    throw e;
-  }
-}
-
 async function initAuth() {
-  // Fetch public Supabase config from server
-  let cfg;
-  try {
-    cfg = await fetchConfig(1);
-  } catch (e) {
-    const msg = e.message === 'missing-config'
-      ? 'SUPABASE_ANON_KEY is not set. Check your .env file.'
-      : 'Couldn\'t reach the server. Check your internet connection and try again.';
-    document.body.innerHTML = `<div class="min-h-screen flex items-center justify-center bg-slate-900"><div class="text-center text-white"><div class="text-xl font-bold mb-2">${e.message === 'missing-config' ? 'Configuration Error' : 'Connection Error'}</div><div class="text-slate-400 text-sm mb-4">${msg}</div><button onclick="location.reload()" class="bg-amber-500 hover:bg-amber-600 text-white px-5 py-2 rounded-lg text-sm font-medium">Retry</button></div></div>`;
-    return false;
-  }
-
-  _sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
-
-  const { data: { session } } = await _sb.auth.getSession();
-  if (!session) {
+  const stored = localStorage.getItem(SESSION_KEY);
+  if (!stored) {
     window.location.href = '/login';
     return false;  // loader stays until navigation completes
   }
+  const session = JSON.parse(stored);
 
-  _jwtToken   = session.access_token;
-  currentUser = session.user;
+  _jwtToken     = session.access_token;
+  _refreshToken = session.refresh_token;
+  currentUser   = session.user;
 
   // Restore previously selected org for this user (before the profile fetch so X-Org-Id is sent)
   activeOrgId = localStorage.getItem(`activeOrg_${currentUser.id}`) || null;
-
-  // Auto-refresh token
-  _sb.auth.onAuthStateChange((event, s) => {
-    if (event === 'SIGNED_OUT') { window.location.href = '/login'; return; }
-    if (s) { _jwtToken = s.access_token; currentUser = s.user; }
-  });
 
   // Fetch org + role — retry once more on top of apiFetch's own 401-refresh-retry,
   // since a cold start / brief network blip shouldn't be confused with "no organization".
@@ -563,7 +544,7 @@ function closeOrgMenu() {
 }
 
 async function logout() {
-  if (_sb) await _sb.auth.signOut();
+  clearSession();
   // Clear all org caches for this user
   Object.keys(localStorage).filter(k => k.startsWith('alawal_cache_')).forEach(k => localStorage.removeItem(k));
   if (currentUser?.id) localStorage.removeItem(`activeOrg_${currentUser.id}`);
