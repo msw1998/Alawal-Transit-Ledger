@@ -2195,50 +2195,55 @@ function generateClientInvoice(clientName, fromDate, toDate) {
   const fmtD = d => { try { return new Date(d+'T00:00:00').toLocaleDateString('en-PK',{day:'2-digit',month:'short',year:'numeric'}); } catch { return d; } };
   const fmtRs = n => 'Rs. ' + (+n||0).toLocaleString('en-PK');
 
-  const rows = [];
+  // Single chronological debit/credit ledger — trips (debit) and client
+  // payments (credit) interleaved by date, with a running balance, so it's
+  // clear after how many trips a payment landed instead of two split tables.
+  const ledger = [];
   appData.entries.filter(e=>e.date>=fromDate&&e.date<=toDate).sort((a,b)=>a.date.localeCompare(b.date)).forEach(e=>{
     e.trips.forEach(t=>{
       if ((t.cust?.trim()||'(No Client)') !== clientName) return;
       const inc = +t.income||0;
-      let paid=0, due=0;
-      if (t.pm==='cash') { paid=inc; }
-      else if (t.pm==='partial') { paid=+t.cashAmt||0; due=Math.max(0,inc-paid); }
-      else { due=inc; }
-      rows.push({ date:e.date, vehicle:e.vehicle||'', dest:t.dest||'', material:t.material||'', cfMode:!!t.incCfMode, cfQty:+t.incCfQty||0, cfRate:+t.incCfRate||0, amount:inc, paid, due });
+      let paid=0;
+      if      (t.pm==='cash')    { paid=inc; }
+      else if (t.pm==='partial') { paid=+t.cashAmt||0; }
+      ledger.push({ date:e.date, type:'trip', vehicle:e.vehicle||'', dest:t.dest||'', material:t.material||'', cfMode:!!t.incCfMode, cfQty:+t.incCfQty||0, cfRate:+t.incCfRate||0, debit:inc, credit:paid });
     });
-  });
-
-  const payments = [];
-  appData.entries.filter(e=>e.date>=fromDate&&e.date<=toDate).sort((a,b)=>a.date.localeCompare(b.date)).forEach(e=>{
     (e.clientPayments||[]).forEach(p=>{
       if ((p.client?.trim()||'') !== clientName) return;
       const amt = +p.amount||0; if (!amt) return;
-      payments.push({ date:e.date, desc:p.desc||'', mode:p.mode||'', amount:amt });
+      ledger.push({ date:e.date, type:'payment', desc:p.desc||'', mode:p.mode||'', debit:0, credit:amt });
     });
   });
+  ledger.sort((a,b)=> a.date===b.date ? (a.type===b.type?0:(a.type==='trip'?-1:1)) : a.date.localeCompare(b.date));
 
-  const totalInvoiced = rows.reduce((s,r)=>s+r.amount,0);
-  const totalPaid     = rows.reduce((s,r)=>s+r.paid,0) + payments.reduce((s,p)=>s+p.amount,0);
+  const totalInvoiced = ledger.reduce((s,r)=>s+r.debit,0);
+  const totalPaid     = ledger.reduce((s,r)=>s+r.credit,0);
   const totalDue      = Math.max(0, totalInvoiced - totalPaid);
 
-  const tripRows = rows.length ? rows.map((r,i)=>`
+  let runBal = 0;
+  const tripRows = ledger.length ? ledger.map((r,i)=>{
+    runBal += r.debit - r.credit;
+    const balStyle = runBal>0 ? 'color:#dc2626' : 'color:#16a34a';
+    if (r.type === 'payment') return `
+    <tr style="background:#f0fdfa">
+      <td>${i+1}</td><td>${fmtD(r.date)}</td>
+      <td colspan="5" style="color:#0f766e;font-weight:600">Payment Received${r.desc?' — '+e2(r.desc):''} <span style="font-weight:400;color:#64748b">(${r.mode==='bank'?'Bank Transfer':r.mode==='expense'?'On behalf':'Cash'})</span></td>
+      <td style="text-align:right">—</td>
+      <td style="text-align:right;color:#0f766e;font-weight:600">${fmtRs(r.credit)}</td>
+      <td style="text-align:right;font-weight:600;${balStyle}">${fmtRs(Math.max(0,runBal))}</td>
+    </tr>`;
+    return `
     <tr>
       <td>${i+1}</td><td>${fmtD(r.date)}</td><td>${e2(r.vehicle)||'—'}</td>
       <td>${e2(r.dest)||'—'}</td><td>${e2(r.material)||'—'}</td>
       <td style="text-align:center">${r.cfMode?r.cfQty.toLocaleString('en-PK'):''}</td>
       <td style="text-align:center">${r.cfMode?fmtRs(r.cfRate):''}</td>
-      <td style="text-align:right">${fmtRs(r.amount)}</td>
-      <td style="text-align:right">${r.paid?fmtRs(r.paid):'—'}</td>
-      <td style="text-align:right;${r.due?'color:#dc2626;font-weight:600':''}">${r.due?fmtRs(r.due):'—'}</td>
-    </tr>`).join('')
-    : `<tr><td colspan="10" style="text-align:center;color:#94a3b8;font-style:italic;padding:16px">No trips in this period</td></tr>`;
-
-  const payRows = payments.length ? payments.map(p=>`
-    <tr>
-      <td>${fmtD(p.date)}</td><td>${e2(p.desc)||'Payment received'}</td>
-      <td>${p.mode==='bank'?'Bank Transfer':p.mode==='expense'?'On behalf':'Cash'}</td>
-      <td style="text-align:right;color:#0f766e;font-weight:600">${fmtRs(p.amount)}</td>
-    </tr>`).join('') : '';
+      <td style="text-align:right">${r.debit?fmtRs(r.debit):'—'}</td>
+      <td style="text-align:right;${r.credit?'color:#0f766e;font-weight:600':''}">${r.credit?fmtRs(r.credit):'—'}</td>
+      <td style="text-align:right;font-weight:600;${balStyle}">${fmtRs(Math.max(0,runBal))}</td>
+    </tr>`;
+  }).join('')
+    : `<tr><td colspan="10" style="text-align:center;color:#94a3b8;font-style:italic;padding:16px">No transactions in this period</td></tr>`;
 
   const today = new Date().toISOString().slice(0,10);
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
@@ -2276,19 +2281,16 @@ td{padding:8px 9px;border-bottom:1px solid #f1f5f9;font-size:12px}tr:last-child 
 <div class="cbox">
   <div><div style="font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#92400e;font-weight:600">Bill To</div>
   <div class="cname">${e2(clientName)}</div>
-  <div class="csub">${rows.length} delivery trip${rows.length!==1?'s':''} · ${fmtD(fromDate)} to ${fmtD(toDate)}</div></div>
+  <div class="csub">${ledger.filter(r=>r.type==='trip').length} delivery trip${ledger.filter(r=>r.type==='trip').length!==1?'s':''} · ${fmtD(fromDate)} to ${fmtD(toDate)}</div></div>
   <div style="text-align:right"><div style="font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#92400e">Balance Due</div>
   <div style="font-size:20px;font-weight:800;color:${totalDue>0?'#dc2626':'#16a34a'};margin-top:4px">${totalDue>0?fmtRs(totalDue):'Cleared'}</div></div>
 </div>
-<div class="slabel">Delivery Details</div>
+<div class="slabel">Ledger — Deliveries &amp; Payments</div>
 <table><thead><tr>
   <th>#</th><th>Date</th><th>Vehicle</th><th>Destination</th><th>Material</th>
   <th style="text-align:center">CF Qty</th><th style="text-align:center">Rate/CF</th>
-  <th style="text-align:right">Amount</th><th style="text-align:right">Paid</th><th style="text-align:right">Due</th>
+  <th style="text-align:right">Debit (Invoiced)</th><th style="text-align:right">Credit (Received)</th><th style="text-align:right">Balance</th>
 </tr></thead><tbody>${tripRows}</tbody></table>
-${payments.length?`<div class="slabel">Payments Received</div>
-<table><thead><tr><th>Date</th><th>Description</th><th>Mode</th><th style="text-align:right">Amount</th></tr></thead>
-<tbody>${payRows}</tbody></table>`:''}
 <div class="summary">
   <div class="si"><div class="sl">Total Invoiced</div><div class="sv" style="color:#fbbf24">${fmtRs(totalInvoiced)}</div></div>
   <div class="sd"></div>
