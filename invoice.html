@@ -99,7 +99,8 @@
     </div>
     <!-- Header row -->
     <div class="grid grid-cols-12 gap-1 mb-1 px-1">
-      <div class="col-span-5 text-xs text-gray-400 font-medium">Description</div>
+      <div class="col-span-1 text-xs text-gray-400 font-medium">S.No</div>
+      <div class="col-span-4 text-xs text-gray-400 font-medium">Description</div>
       <div class="col-span-2 text-xs text-gray-400 font-medium text-center">Qty</div>
       <div class="col-span-1 text-xs text-gray-400 font-medium text-center">Unit</div>
       <div class="col-span-2 text-xs text-gray-400 font-medium text-right">Rate (Rs.)</div>
@@ -183,7 +184,8 @@
     <table class="w-full mb-8 text-sm">
       <thead>
         <tr class="bg-slate-800 text-white">
-          <th class="text-left px-3 py-2.5 font-semibold rounded-tl-lg" style="width:45%">Description</th>
+          <th class="text-center px-3 py-2.5 font-semibold rounded-tl-lg" style="width:7%">S.No</th>
+          <th class="text-left px-3 py-2.5 font-semibold" style="width:38%">Description</th>
           <th class="text-center px-3 py-2.5 font-semibold" style="width:8%">Qty</th>
           <th class="text-center px-3 py-2.5 font-semibold" style="width:8%">Unit</th>
           <th class="text-right px-3 py-2.5 font-semibold" style="width:18%">Rate (Rs.)</th>
@@ -231,7 +233,7 @@ let _session = null;
 let _orgId = null;
 let _currentUser = null;
 let _bizInfo = {};
-let bomItems = [{ desc: '', qty: 1, unit: '', rate: 0 }];
+let bomItems = [{ sno: '', desc: '', qty: 1, unit: '', rate: 0 }];
 
 function esc(s) { return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function fmtNum(n) { return (+n||0).toLocaleString('en-PK'); }
@@ -326,7 +328,12 @@ function renderBomRows() {
   const container = document.getElementById('bom-rows');
   container.innerHTML = bomItems.map((item, i) => `
     <div class="grid grid-cols-12 gap-1 items-center">
-      <div class="col-span-5">
+      <div class="col-span-1">
+        <input type="text" value="${esc(item.sno||'')}" placeholder="#"
+          class="w-full border border-gray-200 rounded-lg px-1.5 py-1.5 text-sm text-center focus:outline-none focus:ring-2 focus:ring-amber-300"
+          oninput="bomItems[${i}].sno=this.value">
+      </div>
+      <div class="col-span-4">
         <input type="text" value="${esc(item.desc)}" placeholder="Item description"
           class="w-full border border-gray-200 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-300"
           oninput="bomItems[${i}].desc=this.value">
@@ -355,7 +362,7 @@ function renderBomRows() {
 }
 
 function addBomRow() {
-  bomItems.push({ desc: '', qty: 1, unit: '', rate: 0 });
+  bomItems.push({ sno: '', desc: '', qty: 1, unit: '', rate: 0 });
   renderBomRows();
 }
 
@@ -444,6 +451,7 @@ function generateInvoice() {
     if (!item.desc && !item.qty && !item.rate) return;
     const amt = (item.qty||0)*(item.rate||0);
     tbody += `<tr class="${i%2===0?'bg-white':'bg-gray-50'}">
+      <td class="px-3 py-2.5 text-center text-gray-500">${esc(item.sno||'—')}</td>
       <td class="px-3 py-2.5 text-gray-800">${esc(item.desc||'—')}</td>
       <td class="px-3 py-2.5 text-center text-gray-700">${fmtNum(item.qty)}</td>
       <td class="px-3 py-2.5 text-center text-gray-500 text-xs">${esc(item.unit)}</td>
